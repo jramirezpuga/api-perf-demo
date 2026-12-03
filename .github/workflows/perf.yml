@@ -54,11 +54,18 @@ jobs:
           }
           start_api base 8001
           start_api pr 8002
-          for port in 8001 8002; do
+          for pair in "base 8001" "pr 8002"; do
+            set -- $pair
+            ok=0
             for i in $(seq 1 30); do
-              curl -sf http://127.0.0.1:$port/docs > /dev/null && break
+              if curl -sf http://127.0.0.1:$2/docs > /dev/null; then ok=1; break; fi
               sleep 1
             done
+            if [ $ok -ne 1 ]; then
+              echo "::error::La API $1 no arranco. Log:"
+              cat $GITHUB_WORKSPACE/$1.log
+              exit 1
+            fi
           done
           for v in base pr; do
             python3 - "$GITHUB_WORKSPACE/$v.db" << 'PY'
