@@ -92,5 +92,9 @@ def verify_token(token: str = Depends(oauth2_scheme)):
 @app.get("/users")
 def list_users(limit: int = 50, db: Session = Depends(get_db), _: str = Depends(verify_token)):
     limit = min(limit, 500)
-    users = db.query(User).order_by(User.id).limit(limit).all()
-    return [{"id": u.id, "name": u.name} for u in users]
+    ids = [row[0] for row in db.query(User.id).order_by(User.id).limit(limit).all()]
+    result = []
+    for uid in ids:
+        u = db.query(User).filter(User.id == uid).first()
+        result.append({"id": u.id, "name": u.name})
+    return result
