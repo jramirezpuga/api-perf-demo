@@ -1,0 +1,102 @@
+name: Performance check
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  perf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout base (main)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Checkout PR (merge result)
+        uses: actions/checkout@v4
+        with:
+          path: pr
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: pr/performance/pom.xml
+
+      - name: Install API dependencies (both versions)
+        run: |
+          for v in base pr; do
+            python -m venv $v/.venv
+            $v/.venv/bin/pip install -q -r $v/requirements.txt
+          done
+
+      - name: Start both APIs with fresh databases
+        env:
+          ADMIN_USER: admin
+          ADMIN_PASS: ci-pass
+          SECRET_TOKEN: ci-token
+        run: |
+          start_api() {
+            (cd $1 && DATABASE_URL="sqlite:///$GITHUB_WORKSPACE/$1.db" \
+              nohup .venv/bin/uvicorn main:app --port $2 > ../$1.log 2>&1 &)
+          }
+          start_api base 8001
+          start_api pr 8002
+          for port in 8001 8002; do
+            for i in $(seq 1 30); do
+              curl -sf http://127.0.0.1:$port/docs > /dev/null && break
+              sleep 1
+            done
+          done
+          for v in base pr; do
+            python3 - "$GITHUB_WORKSPACE/$v.db" << 'PY'
+          import sqlite3, sys
+          con = sqlite3.connect(sys.argv[1])
+          con.executemany("INSERT INTO users (name) VALUES (?)", [(f"seed{i}",) for i in range(300)])
+          con.commit()
+          PY
+          done
+
+      - name: Run Gatling alternating main and PR (3 rounds)
+        env:
+          API_USER: admin
+          API_PASS: ci-pass
+          USERS_PER_SEC: "5"
+          DURATION_SEC: "20"
+          MAX_P95_MS: "100000"
+        run: |
+          cd pr/performance
+          mkdir -p $GITHUB_WORKSPACE/results/base $GITHUB_WORKSPACE/results/pr
+          run() {
+            BASE_URL=http://127.0.0.1:$2 mvn -q -B gatling:test -Dgatling.simulationClass=ApiPerformance
+            latest=$(ls -dt target/gatling/apiperformance-* | head -1)
+            cp $latest/js/stats.json $GITHUB_WORKSPACE/results/$1/run$3.json
+          }
+          for round in 1 2 3; do
+            run base 8001 $round
+            run pr 8002 $round
+          done
+
+      - name: Compare p95
+        run: python3 pr/performance/compare.py results/base results/pr
+
+      - name: Comment on PR
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f report.md ]; then
+            gh pr comment ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --body-file report.md
+          fi

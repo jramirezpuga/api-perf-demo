@@ -1,0 +1,10 @@
+.env
+*.pem
+*.db
+data/
+venv/
+.venv/
+__pycache__/
+.DS_Store
+performance/target/
+*.log

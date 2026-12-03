@@ -1,0 +1,7 @@
+venv/
+.git/
+.env
+*.pem
+*.db
+__pycache__/
+performance/
